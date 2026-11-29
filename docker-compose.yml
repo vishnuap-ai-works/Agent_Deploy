@@ -18,7 +18,7 @@ services:
     env_file:
       - ./frontend/.env
     environment:
-      BACKEND_URL: http://backend:8001
+      BACKEND_URL: ${BACKEND_URL:-http://host.docker.internal:8001}
     ports:
       - "8501:8501"
     depends_on:
