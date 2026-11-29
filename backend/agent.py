@@ -1,5 +1,6 @@
-"""Minimal async LangChain agent with one calculator tool, AgentOps tracing, and INFO logging."""
+"""Minimal async LangChain agent with one calculator tool, AgentOps tracing, and Dynatrace logging."""
 
+import atexit
 import logging
 import os
 from pathlib import Path
@@ -12,12 +13,39 @@ from langchain_core.tools import tool
 from langchain_ollama import ChatOllama
 from langchain_openai import ChatOpenAI
 from opentelemetry import trace as otel_trace
+from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
+from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler
+from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
+from opentelemetry.sdk.resources import Resource
 
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+)
 logger = logging.getLogger("agent")
+
 ENV_PATH = Path(__file__).resolve().parent / ".env"
 if ENV_PATH.exists():
     load_dotenv(dotenv_path=ENV_PATH, override=True)
     logger.info("Loaded environment from %s", ENV_PATH)
+
+dt_environment = os.getenv("DT_ENVIRONMENT", "").strip().rstrip("/")
+dt_token = os.getenv("DT_PLATFORM_TOKEN", "").strip()
+dt_logger_provider = None
+if dt_environment and dt_token:
+    log_exporter = OTLPLogExporter(
+        endpoint=f"{dt_environment}/v1/logs",
+        headers={"Authorization": f"Api-Token {dt_token}"},
+    )
+    resource = Resource.create({"service.name": "calculator-agent", "service.version": "1.0.0"})
+    dt_logger_provider = LoggerProvider(resource=resource)
+    dt_logger_provider.add_log_record_processor(BatchLogRecordProcessor(log_exporter))
+    dt_handler = LoggingHandler(level=logging.INFO, logger_provider=dt_logger_provider)
+    logging.getLogger().addHandler(dt_handler)
+    logging.getLogger("urllib3").setLevel(logging.WARNING)
+    logging.getLogger("opentelemetry.exporter").setLevel(logging.WARNING)
+    atexit.register(dt_logger_provider.shutdown)
+    logger.info("Configured Dynatrace OTLP log exporter -> %s/v1/logs", dt_environment)
 
 if os.getenv("AGENTOPS_API_KEY", "").strip() and not agentops.get_client().initialized:
     logger.info("Initializing AgentOps (instrument_llm_calls=False for LangGraph compatibility)")

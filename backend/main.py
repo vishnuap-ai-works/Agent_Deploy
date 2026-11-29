@@ -11,9 +11,9 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 try:
-    from .agent import create_agent, run_agent
+    from .agent import create_agent, dt_logger_provider, run_agent
 except ImportError:
-    from agent import create_agent, run_agent
+    from agent import create_agent, dt_logger_provider, run_agent
 
 logging.basicConfig(
     level=logging.INFO,
@@ -88,6 +88,8 @@ async def chat(request: ChatRequest) -> ChatResponse:
         reply = " ".join(p.get("text", "") for p in reply if isinstance(p, dict)).strip()
 
     logger.info("Returning /chat response (reply_len=%d)", len(str(reply)))
+    if dt_logger_provider is not None:
+        dt_logger_provider.force_flush(timeout_millis=2000)
     return ChatResponse(reply=str(reply))
 
 
