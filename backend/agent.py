@@ -1,20 +1,36 @@
-"""Minimal async LangChain agent with one calculator tool and stage INFO logging."""
+"""Minimal async LangChain agent with one calculator tool, AgentOps tracing, and INFO logging."""
 
 import logging
 import os
 from pathlib import Path
 
+import agentops
+from agentops.integration.callbacks.langchain import AsyncLangchainCallbackHandler
 from dotenv import load_dotenv
 from langchain.agents import create_agent as langchain_create_agent
 from langchain_core.tools import tool
 from langchain_ollama import ChatOllama
 from langchain_openai import ChatOpenAI
+from opentelemetry import trace as otel_trace
 
 logger = logging.getLogger("agent")
 ENV_PATH = Path(__file__).resolve().parent / ".env"
+if ENV_PATH.exists():
+    load_dotenv(dotenv_path=ENV_PATH, override=True)
+    logger.info("Loaded environment from %s", ENV_PATH)
+
+if os.getenv("AGENTOPS_API_KEY", "").strip() and not agentops.get_client().initialized:
+    logger.info("Initializing AgentOps (instrument_llm_calls=False for LangGraph compatibility)")
+    agentops.init(
+        api_key=os.getenv("AGENTOPS_API_KEY", "").strip(),
+        auto_start_session=False,
+        default_tags=["langchain-1.4.10", "agentops-monitor"],
+        instrument_llm_calls=False,
+    )
 
 
 @tool
+@agentops.tool(name="calculator")
 async def calculator(expression: str) -> str:
     """Evaluate a basic arithmetic expression, e.g. '(12 + 8) * 3 / 4'."""
     logger.info("calculator tool invoked with expression=%r", expression)
@@ -32,7 +48,6 @@ async def create_agent(model=None):
     logger.info("create_agent started")
     if ENV_PATH.exists():
         load_dotenv(dotenv_path=ENV_PATH, override=True)
-        logger.info("Loaded environment from %s", ENV_PATH)
 
     if model is None:
         provider = os.getenv("LLM_PROVIDER", "ollama").strip().lower()
@@ -69,3 +84,17 @@ async def create_agent(model=None):
     )
     logger.info("LangChain agent created successfully with calculator tool")
     return agent
+
+
+@agentops.agent(name="calculator_agent")
+async def run_agent(agent, messages: list[dict[str, str]]):
+    """Execute the LangChain agent under an AgentOps agent span and per-request callbacks."""
+    logger.info("run_agent executing %d message(s)", len(messages))
+    callbacks = []
+    if agentops.get_client().initialized:
+        handler = AsyncLangchainCallbackHandler(tags=["calculator-agent"], auto_session=False)
+        handler._sync_handler.session_span = otel_trace.get_current_span()
+        callbacks.append(handler)
+
+    config = {"callbacks": callbacks, "run_name": "calculator_chat"} if callbacks else {}
+    return await agent.ainvoke({"messages": messages}, config=config)

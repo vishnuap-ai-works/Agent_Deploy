@@ -62,7 +62,7 @@ fi
 REQ_HASH="$(cksum "$REQ_FILE" | awk '{print $1 "-" $2}')"
 NEEDS_INSTALL=0
 
-if ! "$VENV_DIR/bin/python" -c "import langchain, langchain_core, langchain_openai, langchain_ollama, langgraph, fastapi, uvicorn, dotenv" >/dev/null 2>&1; then
+if ! "$VENV_DIR/bin/python" -c "import langchain, langchain_core, langchain_openai, langchain_ollama, langgraph, fastapi, uvicorn, dotenv, agentops" >/dev/null 2>&1; then
     NEEDS_INSTALL=1
 elif [ ! -f "$STAMP_FILE" ] || [ "$(cat "$STAMP_FILE")" != "$REQ_HASH" ]; then
     NEEDS_INSTALL=1

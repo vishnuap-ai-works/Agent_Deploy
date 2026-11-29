@@ -4,15 +4,16 @@ import logging
 import os
 from pathlib import Path
 
+import agentops
 import uvicorn
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 try:
-    from .agent import create_agent
+    from .agent import create_agent, run_agent
 except ImportError:
-    from agent import create_agent
+    from agent import create_agent, run_agent
 
 logging.basicConfig(
     level=logging.INFO,
@@ -45,6 +46,11 @@ async def chat(request: ChatRequest) -> ChatResponse:
         logger.info("Rejected empty chat message with HTTP 422")
         raise HTTPException(status_code=422, detail="Message cannot be empty.")
 
+    trace_ctx = None
+    if agentops.get_client().initialized:
+        trace_ctx = agentops.start_trace(trace_name="calculator-chat", tags=["calculator-agent"])
+        logger.info("Started AgentOps trace for /chat")
+
     try:
         if agent is None:
             logger.info("Agent not initialized yet; creating agent")
@@ -59,13 +65,21 @@ async def chat(request: ChatRequest) -> ChatResponse:
         ]
         messages.append({"role": "user", "content": text})
 
-        logger.info("Invoking agent.ainvoke with %d message(s)", len(messages))
-        result = await agent.ainvoke({"messages": messages})
+        logger.info("Invoking run_agent with %d message(s)", len(messages))
+        result = await run_agent(agent, messages)
         logger.info("Agent execution finished (%d output message(s))", len(result.get("messages", [])))
+
+        if trace_ctx is not None:
+            agentops.end_trace(trace_ctx, "Success")
+            logger.info("Ended AgentOps trace (Success)")
     except ValueError as exc:
+        if trace_ctx is not None:
+            agentops.end_trace(trace_ctx, "Error")
         logger.info("Configuration error during /chat: %s", exc)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
+        if trace_ctx is not None:
+            agentops.end_trace(trace_ctx, "Error")
         logger.info("Upstream error during /chat: %s", exc)
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
