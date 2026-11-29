@@ -32,6 +32,7 @@ if ENV_PATH.exists():
 dt_environment = os.getenv("DT_ENVIRONMENT", "").strip().rstrip("/")
 dt_token = os.getenv("DT_PLATFORM_TOKEN", "").strip()
 dt_logger_provider = None
+
 if dt_environment and dt_token:
     log_exporter = OTLPLogExporter(
         endpoint=f"{dt_environment}/v1/logs",

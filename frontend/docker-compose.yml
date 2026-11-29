@@ -1,0 +1,13 @@
+services:
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: calculator-agent-frontend
+    env_file:
+      - .env
+    environment:
+      BACKEND_URL: ${BACKEND_URL:-http://host.docker.internal:8001}
+    ports:
+      - "8501:8501"
+    restart: unless-stopped
