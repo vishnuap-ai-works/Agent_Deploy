@@ -2,80 +2,62 @@
 set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-VENV_DIR="$SCRIPT_DIR/.venv"
-REQ_FILE="$SCRIPT_DIR/requirements.txt"
-STAMP_FILE="$VENV_DIR/.requirements.stamp"
+BACKEND_DIR="$SCRIPT_DIR/backend"
+FRONTEND_DIR="$SCRIPT_DIR/frontend"
 
-find_python() {
-    for candidate in \
-        python3.13 \
-        python3.12 \
-        python3.11 \
-        python3.10 \
-        python3 \
-        /opt/homebrew/bin/python3.13 \
-        /opt/homebrew/bin/python3.12 \
-        /opt/homebrew/bin/python3.11 \
-        /opt/homebrew/bin/python3.10 \
-        /opt/homebrew/bin/python3 \
-        /usr/local/bin/python3.13 \
-        /usr/local/bin/python3.12 \
-        /usr/local/bin/python3.11 \
-        /usr/local/bin/python3.10 \
-        /usr/local/bin/python3
-    do
-        if command -v "$candidate" >/dev/null 2>&1; then
-            if "$candidate" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; then
-                command -v "$candidate"
-                return 0
-            fi
-        elif [ -x "$candidate" ]; then
-            if "$candidate" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; then
-                echo "$candidate"
-                return 0
-            fi
-        fi
-    done
-    return 1
+API_PORT="${API_PORT:-}"
+if [ -z "$API_PORT" ] && [ -f "$BACKEND_DIR/.env" ]; then
+    API_PORT="$(awk -F= '/^[[:space:]]*API_PORT[[:space:]]*=/{gsub(/[[:space:]]/, "", $2); print $2}' "$BACKEND_DIR/.env" | tail -n 1 || true)"
+fi
+API_PORT="${API_PORT:-8001}"
+
+while curl -sf "http://127.0.0.1:${API_PORT}/" >/dev/null 2>&1 || curl -s -o /dev/null "http://127.0.0.1:${API_PORT}/" 2>/dev/null; do
+    echo "Port $API_PORT is busy; trying $((API_PORT + 1))..."
+    API_PORT=$((API_PORT + 1))
+done
+export API_PORT
+
+BACKEND_PID=""
+FRONTEND_PID=""
+cleanup() {
+    if [ -n "$FRONTEND_PID" ] && kill -0 "$FRONTEND_PID" 2>/dev/null; then
+        echo "Stopping frontend service (PID $FRONTEND_PID)..."
+        kill "$FRONTEND_PID" 2>/dev/null || true
+        wait "$FRONTEND_PID" 2>/dev/null || true
+    fi
+    if [ -n "$BACKEND_PID" ] && kill -0 "$BACKEND_PID" 2>/dev/null; then
+        echo "Stopping FastAPI backend (PID $BACKEND_PID)..."
+        kill "$BACKEND_PID" 2>/dev/null || true
+        wait "$BACKEND_PID" 2>/dev/null || true
+    fi
 }
+trap cleanup EXIT INT TERM
 
-if [ ! -f "$REQ_FILE" ]; then
-    echo "Error: requirements.txt not found at $REQ_FILE" >&2
+sh "$BACKEND_DIR/run.sh" &
+BACKEND_PID=$!
+
+echo "Waiting for FastAPI backend on http://127.0.0.1:$API_PORT..."
+READY=0
+i=0
+while [ "$i" -lt 120 ]; do
+    if curl -sf "http://127.0.0.1:${API_PORT}/openapi.json" >/dev/null 2>&1; then
+        READY=1
+        break
+    fi
+    if ! kill -0 "$BACKEND_PID" 2>/dev/null; then
+        echo "Error: Backend service exited before becoming ready." >&2
+        exit 1
+    fi
+    i=$((i + 1))
+    sleep 1
+done
+
+if [ "$READY" -ne 1 ]; then
+    echo "Error: Backend service did not respond at http://127.0.0.1:${API_PORT}/openapi.json in time." >&2
     exit 1
 fi
 
-if [ ! -f "$SCRIPT_DIR/.env" ] && [ -f "$SCRIPT_DIR/.env.example" ]; then
-    cp "$SCRIPT_DIR/.env.example" "$SCRIPT_DIR/.env"
-    echo "Created .env from .env.example"
-fi
-
-if [ ! -x "$VENV_DIR/bin/python" ]; then
-    PYTHON_BIN="$(find_python || true)"
-    if [ -z "$PYTHON_BIN" ]; then
-        echo "Error: Python 3.10 or newer is required, but was not found." >&2
-        exit 1
-    fi
-    echo "Creating virtual environment at $VENV_DIR using $PYTHON_BIN..."
-    "$PYTHON_BIN" -m venv "$VENV_DIR"
-fi
-
-REQ_HASH="$(cksum "$REQ_FILE" | awk '{print $1 "-" $2}')"
-NEEDS_INSTALL=0
-
-if ! "$VENV_DIR/bin/python" -c "import langchain, langchain_core, langchain_openai, langchain_ollama, langgraph, gradio, dotenv, spaces" >/dev/null 2>&1; then
-    NEEDS_INSTALL=1
-elif [ -f "$STAMP_FILE" ] && [ "$(cat "$STAMP_FILE")" != "$REQ_HASH" ]; then
-    NEEDS_INSTALL=1
-fi
-
-if [ "$NEEDS_INSTALL" -eq 1 ]; then
-    echo "Installing packages from requirements.txt..."
-    "$VENV_DIR/bin/python" -m pip install --upgrade pip
-    "$VENV_DIR/bin/pip" install -r "$REQ_FILE"
-    printf '%s\n' "$REQ_HASH" > "$STAMP_FILE"
-else
-    echo "Virtual environment and required packages already exist; skipping install."
-fi
-
-echo "Starting LangChain Calculator Agent Gradio UI..."
-exec "$VENV_DIR/bin/python" -u "$SCRIPT_DIR/app.py" "$@"
+export BACKEND_URL="${BACKEND_URL:-http://127.0.0.1:$API_PORT}"
+sh "$FRONTEND_DIR/run.sh" "$@" &
+FRONTEND_PID=$!
+wait "$FRONTEND_PID"

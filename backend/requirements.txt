@@ -3,6 +3,6 @@ langchain-core==1.7.7
 langchain-openai==1.7.4
 langchain-ollama==1.1.0
 langgraph==1.2.24
-gradio==6.32.0
+fastapi==0.162.5
+uvicorn==0.54.0
 python-dotenv==1.2.4
-spaces==0.52.1
